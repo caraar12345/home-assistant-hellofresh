@@ -31,6 +31,9 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 
+type HelloFreshConfigEntry = ConfigEntry[HelloFreshCoordinator]
+
+
 @dataclass
 class HelloFreshData:
     """Combined data fetched from HelloFresh."""
@@ -43,16 +46,18 @@ class HelloFreshData:
 class HelloFreshCoordinator(DataUpdateCoordinator[HelloFreshData]):
     """Coordinator that fetches HelloFresh meal data."""
 
-    config_entry: ConfigEntry
+    config_entry: HelloFreshConfigEntry
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+    def __init__(self, hass: HomeAssistant, entry: HelloFreshConfigEntry) -> None:
+        # Passing config_entry also makes HA call async_shutdown when the entry
+        # unloads or its setup fails (e.g. ConfigEntryNotReady).
         super().__init__(
             hass,
             _LOGGER,
+            config_entry=entry,
             name=DOMAIN,
             update_interval=timedelta(hours=UPDATE_INTERVAL_HOURS),
         )
-        self.config_entry = entry
         self._client = HelloFreshClient(
             email=entry.data[CONF_EMAIL],
             password=entry.data[CONF_PASSWORD],
@@ -68,7 +73,8 @@ class HelloFreshCoordinator(DataUpdateCoordinator[HelloFreshData]):
         self._account_checked = False
 
     async def async_shutdown(self) -> None:
-        """Close the underlying HTTP session."""
+        """Stop scheduled refreshes and close the underlying HTTP session."""
+        await super().async_shutdown()
         await self._client.close()
 
     async def _async_update_data(self) -> HelloFreshData:

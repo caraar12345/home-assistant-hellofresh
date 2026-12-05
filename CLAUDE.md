@@ -9,8 +9,9 @@ custom_components/hellofresh/
   manifest.json      # HA manifest — version, requirements (pyhellofresh-uk==x.y.z), iot_class
   const.py           # Domain + config entry key constants
   auth_token.py      # AuthToken <-> JSON dict for the config entry (ISO 8601 dates)
-  config_flow.py     # UI config flow (email, password, optional FlareSolverr URL)
-  coordinator.py     # DataUpdateCoordinator[HelloFreshData] — fetches both sensors' data
+  __init__.py        # Entry setup/unload; coordinator lives in entry.runtime_data
+  config_flow.py     # UI config flow (email, password, optional FlareSolverr URL) + reauth
+  coordinator.py     # DataUpdateCoordinator[HelloFreshData] — fetches all sensors' data; HelloFreshConfigEntry type
   sensor.py          # Three sensor entities
   strings.json       # Translation source (entity names, config flow labels/errors)
   translations/en.json  # English translations (must mirror strings.json — HA frontend uses this)
@@ -56,6 +57,13 @@ On the first update after each setup/reload, and on any update while `subscripti
 - `pyhellofresh-uk` >= 0.2.1 retries an API 401 once with a fresh login. If a data call still raises `AuthenticationError`, the coordinator calls `authenticate()` once: if that raises `AuthenticationError` (HTTP 401 on `/gw/login`, i.e. wrong email/password) it raises `ConfigEntryAuthFailed` and HA starts reauth (polling stops until it's done). Otherwise it retries the data calls once; an `AuthenticationError` then is `UpdateFailed`, not reauth, because the credentials just worked.
 - Any other `HelloFreshError` (including `CloudflareBlockError`) or `aiohttp.ClientError` is `UpdateFailed`.
 
+## Setup, unload and config flow
+
+- `async_setup_entry` builds the coordinator, runs the first refresh and stores it in `entry.runtime_data` (`HelloFreshConfigEntry = ConfigEntry[HelloFreshCoordinator]`); there is no `hass.data[DOMAIN]`.
+- The coordinator is created with `config_entry=entry`, so HA registers its `async_shutdown` on the entry: it runs on unload and also when setup fails (`ConfigEntryNotReady`, `ConfigEntryAuthFailed`), which closes the client's aiohttp session. Don't add a second `entry.async_on_unload(coordinator.async_shutdown)`. The override must keep calling `super().async_shutdown()` (cancels the scheduled refresh, debouncer and stop listener).
+- User and reauth steps share `_async_validate()` (login + `get_customer_info()`). A `CloudflareBlockError` is logged at WARNING with its message (status, cf-ray, page title; no secrets).
+- Reauth (`reauth_confirm`) pre-fills email and FlareSolverr URL from the entry (never the password), aborts with `unique_id_mismatch` for a different account, and on success rewrites the entry with the new credentials, account IDs and token (`async_update_reload_and_abort(data=...)`, legacy `refresh_token` removed) and reloads it.
+
 ## Config entry data keys
 
 Defined in `const.py`:
@@ -70,6 +78,17 @@ Defined in `const.py`:
 | `customer_uuid` | UUID used as device identifier and unique_id prefix |
 | `token` | Full `AuthToken` dict (`access_token`, `refresh_token`, `token_type`, `expires_at`, `refresh_expires_at`, `customer_id`), reused on restart and updated when rotated |
 
+## Checks
+
+There is no test suite in this repo. Before committing, at least run:
+
+```bash
+python3 -m py_compile custom_components/hellofresh/*.py
+cmp custom_components/hellofresh/strings.json custom_components/hellofresh/translations/en.json
+```
+
+For behaviour changes, test against the minimum HA version (2024.11.0) with `pytest-homeassistant-custom-component` and a fake `HelloFreshClient` patched into `custom_components.hellofresh.coordinator` and `.config_flow`.
+
 ## Library dependency
 
 The component requires `pyhellofresh-uk`. Version is pinned in `manifest.json` under `requirements`. When bumping the library version, update both `manifest.json` and reinstall in the HA devcontainer.
@@ -80,8 +99,8 @@ Entries created before v0.1.5 have an empty `customer_plan_id`; the coordinator 
 
 ## Translations
 
-Both `strings.json` and `translations/en.json` must be kept in sync — HA loads `translations/en.json` at runtime for the frontend. `strings.json` is the source of truth for the backend/config flow.
+Both `strings.json` and `translations/en.json` must be kept identical — HA loads `translations/en.json` at runtime for the frontend. `strings.json` is the source of truth; after editing it, `cp strings.json translations/en.json`. Every flow abort reason and step needs a string (`already_configured`, `reauth_successful`, `unique_id_mismatch`; steps `user`, `reauth_confirm`). Custom integrations can't use `[%key:...%]` references, so write the text out.
 
 ## HACS
 
-`hacs.json` sets `content_in_root: false` (component is under `custom_components/`). Minimum HA version: `2024.1.0`.
+`hacs.json` sets `content_in_root: false` (component is under `custom_components/`). Minimum HA version: `2024.11.0`, the first release with the reauth helpers used (`_get_reauth_entry`, `_abort_if_unique_id_mismatch`, `async_update_reload_and_abort(data_updates=...)`) and requiring Python 3.12, which `pyhellofresh-uk` needs.

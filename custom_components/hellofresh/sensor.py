@@ -5,23 +5,23 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from pyhellofresh import Meal
 
 from .const import CONF_CUSTOMER_UUID, DOMAIN
-from .coordinator import HelloFreshCoordinator
+from .coordinator import HelloFreshConfigEntry, HelloFreshCoordinator
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: HelloFreshConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up HelloFresh sensors from a config entry."""
-    coordinator: HelloFreshCoordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator = entry.runtime_data
     async_add_entities([
         HelloFreshLastDeliverySensor(coordinator, entry),
         HelloFreshNextDeliverySensor(coordinator, entry),
@@ -38,7 +38,7 @@ def _device_info(customer_uuid: str) -> DeviceInfo:
     )
 
 
-def _meal_attrs(meal) -> dict:
+def _meal_attrs(meal: Meal) -> dict[str, str | None]:
     return {
         "name": meal.name,
         "headline": meal.headline,
@@ -60,7 +60,7 @@ class HelloFreshLastDeliverySensor(
     _attr_has_entity_name = True
 
     def __init__(
-        self, coordinator: HelloFreshCoordinator, entry: ConfigEntry
+        self, coordinator: HelloFreshCoordinator, entry: HelloFreshConfigEntry
     ) -> None:
         super().__init__(coordinator)
         customer_uuid = entry.data[CONF_CUSTOMER_UUID]
@@ -97,7 +97,7 @@ class HelloFreshNextDeliverySensor(
     _attr_has_entity_name = True
 
     def __init__(
-        self, coordinator: HelloFreshCoordinator, entry: ConfigEntry
+        self, coordinator: HelloFreshCoordinator, entry: HelloFreshConfigEntry
     ) -> None:
         super().__init__(coordinator)
         customer_uuid = entry.data[CONF_CUSTOMER_UUID]
@@ -143,7 +143,7 @@ class HelloFreshNextChangeableSensor(
     _attr_has_entity_name = True
 
     def __init__(
-        self, coordinator: HelloFreshCoordinator, entry: ConfigEntry
+        self, coordinator: HelloFreshCoordinator, entry: HelloFreshConfigEntry
     ) -> None:
         super().__init__(coordinator)
         customer_uuid = entry.data[CONF_CUSTOMER_UUID]
