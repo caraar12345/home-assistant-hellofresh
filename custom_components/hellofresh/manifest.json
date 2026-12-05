@@ -1,7 +1,7 @@
 {
   "domain": "hellofresh",
   "name": "HelloFresh (UK)",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "codeowners": ["@caraar12345"],
   "config_flow": true,
   "documentation": "https://github.com/caraar12345/home-assistant-hellofresh",
