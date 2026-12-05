@@ -1,0 +1,108 @@
+# Follows new pyhellofresh-uk releases.
+#
+# pyhellofresh-uk's release workflow sends a repository_dispatch
+# (pyhellofresh-uk-released) with the new version; a daily run catches any
+# missed dispatch. If the version is newer than manifest.json pins, this
+# updates the pin, bumps the integration's patch version (unless main already
+# carries an unreleased version) and pushes to main. That push triggers
+# release.yml, which copies the library's release notes when nothing else
+# changed.
+#
+# main only accepts pull requests; deploy keys bypass that ruleset. The push
+# uses the BUMP_DEPLOY_KEY deploy key (not GITHUB_TOKEN, whose pushes don't
+# trigger workflows).
+name: Bump pyhellofresh-uk
+
+on:
+  repository_dispatch:
+    types: [pyhellofresh-uk-released]
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: pyhellofresh-uk version (defaults to the latest on PyPI)
+        type: string
+        default: ""
+
+concurrency:
+  group: bump-library
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  MANIFEST: custom_components/hellofresh/manifest.json
+  LIBRARY: pyhellofresh-uk
+
+jobs:
+  bump:
+    name: Update the pinned library
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          ssh-key: ${{ secrets.BUMP_DEPLOY_KEY }}
+
+      - name: Pick the version
+        id: target
+        env:
+          REQUESTED: ${{ github.event.client_payload.version || inputs.version }}
+        run: |
+          if [ -n "$REQUESTED" ]; then
+            if ! [[ "$REQUESTED" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+              echo "::error::Not a version: ${REQUESTED}"
+              exit 1
+            fi
+            target="$REQUESTED"
+          else
+            target=$(curl -fsS "https://pypi.org/pypi/${LIBRARY}/json" | jq -r .info.version)
+          fi
+          # A dispatch can arrive before PyPI serves the new version; wait up to 10 minutes.
+          for _ in $(seq 20); do
+            if curl -fsS -o /dev/null "https://pypi.org/pypi/${LIBRARY}/${target}/json"; then
+              echo "version=${target}" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "::error::${LIBRARY} ${target} is not on PyPI."
+          exit 1
+
+      - name: Bump and push
+        env:
+          TARGET: ${{ steps.target.outputs.version }}
+        run: |
+          pinned=$(jq -r --arg p "${LIBRARY}==" '.requirements[] | select(startswith($p)) | ltrimstr($p)' "$MANIFEST")
+          newest=$(printf '%s\n%s\n' "$pinned" "$TARGET" | sort -V | tail -n1)
+          if [ -z "$pinned" ] || [ "$TARGET" = "$pinned" ] || [ "$newest" != "$TARGET" ]; then
+            echo "::notice::Pinned ${LIBRARY}==${pinned}; target ${TARGET}. Nothing to do."
+            exit 0
+          fi
+
+          # Bump the patch version only if the current one is already released.
+          version=$(jq -r .version "$MANIFEST")
+          if git rev-parse -q --verify "refs/tags/v${version}" >/dev/null; then
+            IFS=. read -r major minor patch <<< "$version"
+            new_version="${major}.${minor}.$((patch + 1))"
+          else
+            new_version="$version"
+          fi
+
+          sed -i \
+            -e "s/\"${LIBRARY}==${pinned}\"/\"${LIBRARY}==${TARGET}\"/" \
+            -e "s/\"version\": \"${version}\"/\"version\": \"${new_version}\"/" \
+            "$MANIFEST"
+          jq -e --arg r "${LIBRARY}==${TARGET}" --arg v "$new_version" \
+            '.version == $v and (.requirements | index($r))' "$MANIFEST" >/dev/null
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git commit -q -m "Bump ${LIBRARY} to ${TARGET}" \
+            -m "Automated by bump-library.yml: ${LIBRARY} ${TARGET} is on PyPI (was ${pinned}). Integration version ${version} -> ${new_version}." \
+            -- "$MANIFEST"
+          git push origin HEAD:main
+          echo "::notice::Bumped ${LIBRARY} ${pinned} -> ${TARGET}, integration ${version} -> ${new_version}."
