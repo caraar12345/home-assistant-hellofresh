@@ -2,9 +2,11 @@
 #
 # If tag v<version> doesn't exist yet: check the manifest, translations and
 # that the pinned pyhellofresh-uk is on PyPI, then create the tag and a
-# GitHub release (which HACS installs from) whose notes Claude Haiku 5.5
-# writes from the commits and diff since the previous tag. Pushes that don't
-# bump the version do nothing past the check job.
+# GitHub release (which HACS installs from). If the only change since the
+# previous tag is a pyhellofresh-uk bump (bump-library.yml), the notes are
+# the library's own release notes; otherwise Claude Haiku 5.5 writes them
+# from the commits and diff. Pushes that don't bump the version do nothing
+# past the check job.
 name: Release
 
 on:
@@ -21,6 +23,7 @@ permissions:
 
 env:
   MANIFEST: custom_components/hellofresh/manifest.json
+  LIBRARY_REPO: caraar12345/pyhellofresh-uk
 
 jobs:
   check:
@@ -87,14 +90,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install Claude Code
-        run: npm install -g @anthropic-ai/claude-code@2.1.337
-
       - name: Gather changes since the previous tag
+        id: changes
         env:
           TAG: ${{ needs.check.outputs.tag }}
           PREVIOUS_TAG: ${{ needs.check.outputs.previous_tag }}
@@ -102,6 +99,23 @@ jobs:
           # With no previous tag, compare against the empty tree.
           base="${PREVIOUS_TAG:-$(git hash-object -t tree /dev/null)}"
           range="${PREVIOUS_TAG:+${PREVIOUS_TAG}..}HEAD"
+
+          # Bump-only release: nothing changed but manifest.json's version and
+          # requirements lines (what bump-library.yml writes).
+          bump_only=false
+          if [ -n "$PREVIOUS_TAG" ] && [ "$(git diff --name-only "$base" HEAD)" = "$MANIFEST" ] \
+            && ! git diff -U0 "$base" HEAD -- "$MANIFEST" | grep -E '^[-+][^-+]' | grep -qvE '^[-+][[:space:]]*"(version|requirements)":'; then
+            pin() { jq -r '.requirements[] | select(startswith("pyhellofresh-uk==")) | ltrimstr("pyhellofresh-uk==")'; }
+            old_pin=$(git show "${PREVIOUS_TAG}:${MANIFEST}" | pin)
+            new_pin=$(pin < "$MANIFEST")
+            if [ -n "$old_pin" ] && [ -n "$new_pin" ] && [ "$old_pin" != "$new_pin" ]; then
+              bump_only=true
+              echo "old_pin=${old_pin}" >> "$GITHUB_OUTPUT"
+              echo "new_pin=${new_pin}" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+          echo "bump_only=${bump_only}" >> "$GITHUB_OUTPUT"
+
           {
             echo "Project: home-assistant-hellofresh, a HACS custom integration for Home Assistant that exposes HelloFresh UK deliveries as sensors, built on the pyhellofresh-uk library."
             echo "New release: ${TAG}. Previous release: ${PREVIOUS_TAG:-none}."
@@ -119,7 +133,55 @@ jobs:
           # Fallback notes if Claude is unavailable.
           git log --no-merges --format='- %s' "$range" > "$RUNNER_TEMP/fallback.md"
 
+      - name: Copy the library's release notes
+        if: steps.changes.outputs.bump_only == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OLD_PIN: ${{ steps.changes.outputs.old_pin }}
+          NEW_PIN: ${{ steps.changes.outputs.new_pin }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          # Every library release after the old pin up to the new one, oldest first.
+          versions=$(gh release list -R "$LIBRARY_REPO" -L 100 --json tagName -q '.[].tagName' \
+            | sed -n 's/^v//p' | sort -V \
+            | awk -v old="$OLD_PIN" -v new="$NEW_PIN" '
+                function cmp(a, b,   x, y, i, n) {
+                  n = split(a, x, "."); split(b, y, ".")
+                  for (i = 1; i <= (n > length(y) ? n : length(y)); i++) {
+                    if ((x[i] + 0) != (y[i] + 0)) return (x[i] + 0) < (y[i] + 0) ? -1 : 1
+                  }
+                  return 0
+                }
+                cmp($0, old) > 0 && cmp($0, new) <= 0')
+          {
+            echo "Updates pyhellofresh-uk from ${OLD_PIN} to ${NEW_PIN}. There are no other changes to the integration."
+            for v in $versions; do
+              echo
+              echo "## pyhellofresh-uk ${v}"
+              echo
+              # Drop the library's own changelog link and credit line, and
+              # nest its headings under the version heading.
+              gh release view "v${v}" -R "$LIBRARY_REPO" --json body -q .body \
+                | grep -vE '^\*\*Full changelog\*\*:|^<sub>Release notes written by' \
+                | sed 's/^#/##/'
+            done
+          } > notes.md
+          if [ -z "$versions" ]; then
+            echo "::warning::No pyhellofresh-uk releases found between ${OLD_PIN} and ${NEW_PIN}."
+            echo "See https://github.com/${LIBRARY_REPO}/releases/tag/v${NEW_PIN}." >> notes.md
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.changes.outputs.bump_only != 'true'
+        with:
+          node-version: 22
+
+      - name: Install Claude Code
+        if: steps.changes.outputs.bump_only != 'true'
+        run: npm install -g @anthropic-ai/claude-code@2.1.337
+
       - name: Ask Claude Haiku 5.5 for release notes
+        if: steps.changes.outputs.bump_only != 'true'
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_OAUTH_TOKEN }}
         working-directory: ${{ runner.temp }}

@@ -15,6 +15,7 @@ custom_components/hellofresh/
   translations/en.json  # English translations (must mirror strings.json — HA frontend uses this)
 hacs.json            # HACS metadata
 .github/workflows/release.yml  # Auto-release on push to main when the manifest version is new
+.github/workflows/bump-library.yml  # Pins each new pyhellofresh-uk release and pushes the bump to main
 ```
 
 ## Sensors
@@ -73,6 +74,12 @@ Both `strings.json` and `translations/en.json` must be kept in sync — HA loads
 
 ## Releasing
 
-Bump `version` in `manifest.json` and push (or merge) to `main`. `.github/workflows/release.yml` checks whether tag `v<version>` exists; if not it checks that `translations/en.json` matches `strings.json` and that the pinned `pyhellofresh-uk` version is on PyPI (release the library first), then creates the tag and a GitHub release, which HACS installs from. Pushes that don't change the version stop after the check. `workflow_dispatch` reruns it by hand. Don't create tags or releases by hand.
+`main` has a ruleset: changes land only through pull requests (no direct pushes, force pushes or deletion). Only deploy keys bypass it, and the only deploy key is `BUMP_DEPLOY_KEY`, used by `bump-library.yml`.
 
-The release notes come from Claude Haiku 5.5 (`claude -p --model claude-haiku-5-5 --tools ""`, Claude Code pinned in the workflow), given the commits, diffstat and `custom_components/`+`hacs.json` diff since the previous `v*` tag. It authenticates with the `CLAUDE_OAUTH_TOKEN` repo secret (a `claude setup-token` token, passed as `CLAUDE_CODE_OAUTH_TOKEN`). If Claude fails, the notes fall back to the commit list and the release still goes out.
+Bump `version` in `manifest.json` in a PR and merge it. `.github/workflows/release.yml` runs on every push to `main` and checks whether tag `v<version>` exists. If not, it checks that `translations/en.json` matches `strings.json` and that the pinned `pyhellofresh-uk` version is on PyPI (release the library first), then creates the tag and a GitHub release, which HACS installs from. Pushes that don't change the version stop after the check. `workflow_dispatch` reruns it by hand. Don't create tags or releases by hand.
+
+Release notes: if the only change since the previous tag is the `version` and `requirements` lines of `manifest.json`, the notes say so and copy the release notes of every `pyhellofresh-uk` release in between. Otherwise Claude Haiku 5.5 writes them (`claude -p --model claude-haiku-5-5 --tools ""`, Claude Code pinned in the workflow) from the commits, diffstat and `custom_components/`+`hacs.json` diff, authenticating with the `CLAUDE_OAUTH_TOKEN` secret (a `claude setup-token` token). If Claude fails, the notes fall back to the commit list.
+
+### Library bumps
+
+`bump-library.yml` runs when the library's release workflow sends a `pyhellofresh-uk-released` repository_dispatch (with the version), daily at 06:17 UTC as a fallback, or by hand (optional version). If the version is newer than the pin, it waits for PyPI to serve it, updates the pin, bumps the integration's patch version (unless `main` already carries an untagged version) and pushes to `main` with the deploy key. Deploy-key pushes trigger workflows (`GITHUB_TOKEN` pushes don't), so `release.yml` then releases it.
