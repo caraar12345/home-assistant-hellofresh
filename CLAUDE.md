@@ -1,6 +1,6 @@
 # home-assistant-hellofresh
 
-HACS custom component for Home Assistant. Polls the HelloFresh UK API via `pyhellofresh-uk` and exposes three sensor entities.
+HACS custom component for Home Assistant. Polls the HelloFresh UK API via `pyhellofresh-uk`, exposes three sensor entities and two response-only actions for full recipe details.
 
 ## Project layout
 
@@ -9,10 +9,12 @@ custom_components/hellofresh/
   manifest.json      # HA manifest — version, requirements (pyhellofresh-uk==x.y.z), iot_class
   const.py           # Domain + config entry key constants
   auth_token.py      # AuthToken <-> JSON dict for the config entry (ISO 8601 dates)
-  __init__.py        # Entry setup/unload; coordinator lives in entry.runtime_data
+  __init__.py        # async_setup registers the actions; entry setup/unload; coordinator lives in entry.runtime_data
   config_flow.py     # UI config flow (email, password, optional FlareSolverr URL) + reauth
   coordinator.py     # DataUpdateCoordinator[HelloFreshData] — fetches all sensors' data; HelloFreshConfigEntry type
   sensor.py          # Three sensor entities
+  services.py        # Response-only actions get_recipe / get_recipes_for_week; recipe_to_dict
+  services.yaml      # Action fields and selectors (names/descriptions are in strings.json)
   strings.json       # Translation source (entity names, config flow labels/errors)
   translations/en.json  # English translations (must mirror strings.json — HA frontend uses this)
 hacs.json            # HACS metadata
@@ -25,7 +27,7 @@ hacs.json            # HACS metadata
 ### `sensor.hellofresh_last_delivery`
 - **State**: number of meals in the most recently delivered box
 - **Unit**: `meals`
-- **Attributes**: `week` (ISO week string), `meals` (list of `{name, headline, image_url, website_url, pdf_url, category}`)
+- **Attributes**: `week` (ISO week string), `meals` (list of meal dicts, see below)
 
 ### `sensor.hellofresh_next_delivery`
 - **State**: `SensorDeviceClass.TIMESTAMP` — the **delivery datetime** of the next scheduled delivery
@@ -35,6 +37,10 @@ hacs.json            # HACS metadata
 - **State**: `SensorDeviceClass.TIMESTAMP` — the **cutoff datetime** (deadline to change the order)
 - **Attributes**: `week`, `cutoff_date`, `delivery_date`, `meals` (currently selected meals)
 - Returns `None` when all upcoming deliveries are past their cutoff
+
+### Meal attributes
+
+Every sensor's `meals` entries are `{id, name, headline, image_url, website_url, pdf_url, category, prep_time_minutes, total_time_minutes, calories, difficulty, allergens, may_contain}`. `id` is the recipe ID for `hellofresh.get_recipe`. `calories` (the `Energy (kcal)` nutrient), `difficulty`, `allergens` and `may_contain` (allergens with `traces_of`) come from the full recipe and are `None` while it couldn't be fetched; the two times then fall back to the meal's own `prep_time`/`total_time`. Keep these small: attributes go to the recorder, and the full recipe belongs in the actions.
 
 The two upcoming-delivery sensors are `None` while the entry has no `customer_plan_id` (the menu endpoint needs it), and all three are `None` while the account has no active subscription.
 
@@ -46,7 +52,12 @@ class HelloFreshData:
     last_delivery: WeeklyDelivery | None       # from get_last_delivery()
     next_delivery: UpcomingDelivery | None     # from get_upcoming_delivery()
     next_changeable: UpcomingDelivery | None   # from get_next_changeable_delivery() (or reuses next_delivery if cutoff not yet passed)
+    recipes: dict[str, Recipe]                 # full recipes for the meals above, by Meal.id
 ```
+
+### Recipe cache
+
+After the deliveries, `_async_fetch_recipes()` fetches the recipe of every meal in the three boxes that isn't cached yet, one `get_recipe()` each (gathered with `return_exceptions`, so one broken recipe doesn't lose the others; the library caps concurrency at 4). Recipes no box contains any more are dropped. A failed recipe (`HelloFreshError`, `aiohttp.ClientError`) never fails the update: it is logged at WARNING the first time and DEBUG on later retries, and retried on every update until it succeeds.
 
 ### Account IDs
 
@@ -65,6 +76,17 @@ On the first update after each setup/reload, and on any update while `subscripti
 - The coordinator is created with `config_entry=entry`, so HA registers its `async_shutdown` on the entry: it runs on unload and also when setup fails (`ConfigEntryNotReady`, `ConfigEntryAuthFailed`), which closes the client's aiohttp session. Don't add a second `entry.async_on_unload(coordinator.async_shutdown)`. The override must keep calling `super().async_shutdown()` (cancels the scheduled refresh, debouncer and stop listener).
 - User and reauth steps share `_async_validate()` (login + `get_customer_info()`). A `CloudflareBlockError` is logged at WARNING with its message (status, cf-ray, page title; no secrets).
 - Reauth (`reauth_confirm`) pre-fills email and FlareSolverr URL from the entry (never the password), aborts with `unique_id_mismatch` for a different account, and on success rewrites the entry with the new credentials, account IDs and token (`async_update_reload_and_abort(data=...)`, legacy `refresh_token` removed) and reloads it.
+
+## Actions
+
+Both are `SupportsResponse.ONLY`, registered in `async_setup` (with `CONFIG_SCHEMA = cv.config_entry_only_config_schema`), so they exist even with no entry loaded. `config_entry_id` is optional while exactly one entry is loaded; `ATTR_CONFIG_ENTRY_ID` is defined in `services.py` because `homeassistant.const` doesn't have it in 2024.11, and handlers get `hass` via `functools.partial` because `ServiceCall.hass` is newer than 2024.11.
+
+- `hellofresh.get_recipe` (`recipe_id`, optional `servings`): one recipe, served from the coordinator's cache when a sensor's box contains it.
+- `hellofresh.get_recipes_for_week` (`week`, optional `servings`): returns `{"recipes": [...]}`. `week` is `last`/`latest`/`next`/`upcoming` (any case), `YYYY-Www` (any case `w`) or a date `YYYY-MM-DD` in the *cooking* week. It passes the coordinator's subscription and plan IDs to the library so it doesn't fetch customer info again; with no active subscription it raises `no_subscription`.
+
+`recipe_to_dict()` builds the response: `{id, name, headline, description, image_url, website_url, card_url, prep_time_minutes, total_time_minutes, difficulty, average_rating, ratings_count, available_servings, [servings], allergens, may_contain, ingredients, nutrition, steps, utensils, tags, cuisines}`. `description` and step `instructions` are the library's safe Markdown. Each ingredient is `{id, name, shipped, allergens (names), image_url}` plus `amount`/`unit` for `servings` (both `None` if the recipe has no quantities for that count) or, without `servings`, `amounts: {"2": {amount, unit}, ...}`.
+
+Errors are translated (`exceptions` in `strings.json`): bad input, a missing/unloaded entry and the library's `ValueError`s (no plan ID for an upcoming week) are `ServiceValidationError`; `HelloFreshError`/`aiohttp.ClientError` are `HomeAssistantError` (`api_error`). The coordinator saves a rotated token after each action call.
 
 ## Config entry data keys
 
@@ -101,7 +123,7 @@ Entries created before v0.1.5 have an empty `customer_plan_id`; the coordinator 
 
 ## Translations
 
-Both `strings.json` and `translations/en.json` must be kept identical — HA loads `translations/en.json` at runtime for the frontend. `strings.json` is the source of truth; after editing it, `cp strings.json translations/en.json`. Every flow abort reason and step needs a string (`already_configured`, `reauth_successful`, `unique_id_mismatch`; steps `user`, `reauth_confirm`). Custom integrations can't use `[%key:...%]` references, so write the text out.
+Both `strings.json` and `translations/en.json` must be kept identical — HA loads `translations/en.json` at runtime for the frontend. `strings.json` is the source of truth; after editing it, `cp strings.json translations/en.json`. Every action, action field and translated exception (`services`, `exceptions`) needs a string too. Every flow abort reason and step needs a string (`already_configured`, `reauth_successful`, `unique_id_mismatch`; steps `user`, `reauth_confirm`). Custom integrations can't use `[%key:...%]` references, so write the text out.
 
 ## HACS
 

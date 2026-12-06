@@ -50,5 +50,69 @@
         "name": "Next Changeable Delivery"
       }
     }
+  },
+  "services": {
+    "get_recipe": {
+      "name": "Get recipe",
+      "description": "Returns the full details of a HelloFresh recipe: ingredients and amounts, nutrition, allergens, method steps (as Markdown), utensils and tags.",
+      "fields": {
+        "config_entry_id": {
+          "name": "HelloFresh account",
+          "description": "The HelloFresh entry to use. Can be left out when only one is set up."
+        },
+        "recipe_id": {
+          "name": "Recipe ID",
+          "description": "The recipe's ID: the `id` of a meal in a HelloFresh sensor's `meals` attribute."
+        },
+        "servings": {
+          "name": "Servings",
+          "description": "Give ingredient amounts for this many people. Without it, every available serving count is listed."
+        }
+      }
+    },
+    "get_recipes_for_week": {
+      "name": "Get recipes for week",
+      "description": "Returns the full recipes for the meals in your box for a week.",
+      "fields": {
+        "config_entry_id": {
+          "name": "HelloFresh account",
+          "description": "The HelloFresh entry to use. Can be left out when only one is set up."
+        },
+        "week": {
+          "name": "Week",
+          "description": "`last` (the most recently delivered box), `next` (the next scheduled box), a HelloFresh week like `2026-W45`, or a date in the week you cook it (YYYY-MM-DD). HelloFresh weeks are cooking weeks, so a box delivered on a Sunday usually belongs to the following week."
+        },
+        "servings": {
+          "name": "Servings",
+          "description": "Give ingredient amounts for this many people. Without it, every available serving count is listed."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "api_error": {
+      "message": "HelloFresh request failed: {error}"
+    },
+    "week_unavailable": {
+      "message": "Can't get the recipes for that week: {error}"
+    },
+    "invalid_week": {
+      "message": "\"{week}\" isn't a week. Use last, next, a week like 2026-W45, or a date (YYYY-MM-DD)."
+    },
+    "no_subscription": {
+      "message": "The HelloFresh account has no active subscription."
+    },
+    "entry_not_found": {
+      "message": "No HelloFresh entry has the ID {entry_id}."
+    },
+    "entry_not_loaded": {
+      "message": "The HelloFresh entry {title} isn't loaded."
+    },
+    "no_entries": {
+      "message": "No HelloFresh entry is loaded."
+    },
+    "multiple_entries": {
+      "message": "More than one HelloFresh entry is loaded. Choose one with config_entry_id."
+    }
   }
 }

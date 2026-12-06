@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -11,10 +12,10 @@ import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, ServiceValidationError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from pyhellofresh import AuthenticationError, HelloFreshClient, HelloFreshError
-from pyhellofresh.models import UpcomingDelivery, WeeklyDelivery
+from pyhellofresh.models import Recipe, UpcomingDelivery, WeeklyDelivery
 
 from .auth_token import token_from_dict, token_to_dict
 from .const import (
@@ -41,6 +42,9 @@ class HelloFreshData:
     last_delivery: WeeklyDelivery | None
     next_delivery: UpcomingDelivery | None
     next_changeable: UpcomingDelivery | None
+    # Full recipes for the meals above, by Meal.id. A recipe that couldn't be
+    # fetched is missing; the sensors then show the meal without its details.
+    recipes: dict[str, Recipe] = field(default_factory=dict)
 
 
 class HelloFreshCoordinator(DataUpdateCoordinator[HelloFreshData]):
@@ -71,6 +75,10 @@ class HelloFreshCoordinator(DataUpdateCoordinator[HelloFreshData]):
         # Re-read the account IDs once per setup, so a new subscription or plan
         # (or an entry created without a plan ID) is picked up on reload.
         self._account_checked = False
+        # Recipes rarely change, so each is fetched once and kept while one of
+        # the sensors' boxes still contains it.
+        self._recipes: dict[str, Recipe] = {}
+        self._recipe_failures: set[str] = set()
 
     async def async_shutdown(self) -> None:
         """Stop scheduled refreshes and close the underlying HTTP session."""
@@ -80,7 +88,7 @@ class HelloFreshCoordinator(DataUpdateCoordinator[HelloFreshData]):
     async def _async_update_data(self) -> HelloFreshData:
         try:
             try:
-                return await self._fetch()
+                data = await self._fetch()
             except AuthenticationError:
                 # pyhellofresh already retries a rejected API call with a fresh
                 # login; one more full login here tells a wrong password
@@ -92,7 +100,9 @@ class HelloFreshCoordinator(DataUpdateCoordinator[HelloFreshData]):
                     raise ConfigEntryAuthFailed(
                         "HelloFresh credentials are no longer valid"
                     ) from err
-                return await self._fetch()
+                data = await self._fetch()
+            data.recipes = await self._async_fetch_recipes(data)
+            return data
         except AuthenticationError as err:
             raise UpdateFailed(
                 f"HelloFresh rejected a fresh login token: {err}"
@@ -142,6 +152,73 @@ class HelloFreshCoordinator(DataUpdateCoordinator[HelloFreshData]):
                 )
 
         return HelloFreshData(last_delivery, next_delivery, next_changeable)
+
+    async def _async_fetch_recipes(self, data: HelloFreshData) -> dict[str, Recipe]:
+        """Return the recipes for every meal in ``data``, fetching only new ones.
+
+        A failed fetch is logged and retried on the next update; it never fails
+        the update, so the delivery sensors keep working without recipe details.
+        """
+        meal_ids = list(
+            dict.fromkeys(
+                meal.id
+                for delivery in (data.last_delivery, data.next_delivery, data.next_changeable)
+                if delivery is not None
+                for meal in delivery.meals
+                if meal.id
+            )
+        )
+        # Forget recipes no box contains any more.
+        self._recipes = {i: r for i, r in self._recipes.items() if i in meal_ids}
+        missing = [i for i in meal_ids if i not in self._recipes]
+        if missing:
+            # get_recipe caps concurrency itself; fetch one by one so a single
+            # broken recipe doesn't lose the others (get_recipes is all or nothing).
+            results = await asyncio.gather(
+                *(self._client.get_recipe(i) for i in missing), return_exceptions=True
+            )
+            for recipe_id, result in zip(missing, results, strict=True):
+                if isinstance(result, Recipe):
+                    self._recipes[recipe_id] = result
+                    self._recipe_failures.discard(recipe_id)
+                elif isinstance(result, (HelloFreshError, aiohttp.ClientError)):
+                    # Warn once per recipe; an hourly repeat would only be noise.
+                    log = _LOGGER.debug if recipe_id in self._recipe_failures else _LOGGER.warning
+                    log(
+                        "Could not fetch HelloFresh recipe %s; its meal is shown "
+                        "without recipe details until a later update succeeds: %s",
+                        recipe_id,
+                        result,
+                    )
+                    self._recipe_failures.add(recipe_id)
+                elif isinstance(result, BaseException):
+                    raise result
+        return dict(self._recipes)
+
+    async def async_get_recipe(self, recipe_id: str) -> Recipe:
+        """Return one recipe, from the cache if a sensor's box contains it."""
+        if (recipe := self._recipes.get(recipe_id)) is not None:
+            return recipe
+        try:
+            return await self._client.get_recipe(recipe_id)
+        finally:
+            self._async_save_entry_data()
+
+    async def async_get_recipes_for_week(self, when: Any) -> list[Recipe]:
+        """Return the recipes in the box for ``when`` (see pyhellofresh)."""
+        if self._subscription_id is None:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="no_subscription"
+            )
+        try:
+            return await self._client.get_recipes_for_week(
+                when,
+                # None makes the library look the IDs up itself.
+                subscription_id=self._subscription_id,
+                customer_plan_id=self._customer_plan_id or None,
+            )
+        finally:
+            self._async_save_entry_data()
 
     async def _async_refresh_account_ids(self) -> None:
         info = await self._client.get_customer_info()

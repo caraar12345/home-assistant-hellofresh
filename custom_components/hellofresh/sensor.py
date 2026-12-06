@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from pyhellofresh import Meal
+from pyhellofresh import Meal, Recipe
+from pyhellofresh.models import parse_iso_duration_minutes
 
 from .const import CONF_CUSTOMER_UUID, DOMAIN
 from .coordinator import HelloFreshConfigEntry, HelloFreshCoordinator
@@ -38,15 +40,41 @@ def _device_info(customer_uuid: str) -> DeviceInfo:
     )
 
 
-def _meal_attrs(meal: Meal) -> dict[str, str | None]:
+def _meal_attrs(meal: Meal, recipe: Recipe | None) -> dict[str, Any]:
+    """A meal's attributes, with a few recipe details when the recipe is known.
+
+    Only small fields go here (attributes are stored in the recorder); the
+    full recipe is available from the hellofresh.get_recipe action.
+    """
+    calories = recipe.nutrient("Energy (kcal)") if recipe else None
     return {
+        "id": meal.id,
         "name": meal.name,
         "headline": meal.headline,
         "image_url": meal.image_url,
         "website_url": meal.website_url,
         "pdf_url": meal.pdf_url,
         "category": meal.category,
+        "prep_time_minutes": (
+            recipe.prep_time_minutes if recipe else parse_iso_duration_minutes(meal.prep_time)
+        ),
+        "total_time_minutes": (
+            recipe.total_time_minutes if recipe else parse_iso_duration_minutes(meal.total_time)
+        ),
+        "calories": calories.amount if calories else None,
+        "difficulty": recipe.difficulty if recipe else None,
+        "allergens": (
+            [a.name for a in recipe.allergens if not a.traces_of] if recipe else None
+        ),
+        "may_contain": (
+            [a.name for a in recipe.allergens if a.traces_of] if recipe else None
+        ),
     }
+
+
+def _meals_attr(coordinator: HelloFreshCoordinator, meals: list[Meal]) -> list[dict[str, Any]]:
+    recipes = coordinator.data.recipes
+    return [_meal_attrs(m, recipes.get(m.id)) for m in meals]
 
 
 class HelloFreshLastDeliverySensor(
@@ -83,7 +111,7 @@ class HelloFreshLastDeliverySensor(
             return {}
         return {
             "week": delivery.week,
-            "meals": [_meal_attrs(m) for m in delivery.meals],
+            "meals": _meals_attr(self.coordinator, delivery.meals),
         }
 
 
@@ -126,7 +154,7 @@ class HelloFreshNextDeliverySensor(
             "status": delivery.status,
             "cutoff_date": delivery.cutoff_date.isoformat(),
             "delivery_date": delivery.delivery_date.isoformat(),
-            "meals": [_meal_attrs(m) for m in delivery.meals],
+            "meals": _meals_attr(self.coordinator, delivery.meals),
         }
 
 
@@ -171,5 +199,5 @@ class HelloFreshNextChangeableSensor(
             "week": delivery.week,
             "cutoff_date": delivery.cutoff_date.isoformat(),
             "delivery_date": delivery.delivery_date.isoformat(),
-            "meals": [_meal_attrs(m) for m in delivery.meals],
+            "meals": _meals_attr(self.coordinator, delivery.meals),
         }
