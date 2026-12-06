@@ -14,7 +14,7 @@ from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, Supp
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
-from pyhellofresh import HelloFreshError, Recipe
+from pyhellofresh import HelloFreshError, Recipe, Utensil
 
 from .const import DOMAIN
 from .coordinator import HelloFreshCoordinator
@@ -220,13 +220,18 @@ def recipe_to_dict(recipe: Recipe, servings: int | None = None) -> dict[str, Any
                     "index": step.index,
                     "instructions": step.instructions_markdown,
                     "image_urls": step.image_urls,
-                    "utensils": [u.name for u in step.utensils],
+                    "utensils": [_utensil(u) for u in step.utensils],
                 }
                 for step in recipe.steps
             ],
-            "utensils": [u.name for u in recipe.utensils],
+            "utensils": [_utensil(u) for u in recipe.utensils],
             "tags": [t.name for t in recipe.tags],
             "cuisines": [c.name for c in recipe.cuisines],
         }
     )
     return data
+
+
+def _utensil(utensil: Utensil) -> dict[str, str]:
+    """``type`` is HelloFresh's stable slug (e.g. ``large-frying-pan``)."""
+    return {"name": utensil.name, "type": utensil.type}

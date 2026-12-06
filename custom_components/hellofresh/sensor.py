@@ -69,6 +69,7 @@ def _meal_attrs(meal: Meal, recipe: Recipe | None) -> dict[str, Any]:
         "may_contain": (
             [a.name for a in recipe.allergens if a.traces_of] if recipe else None
         ),
+        "utensils": [u.name for u in recipe.utensils] if recipe else None,
     }
 
 
