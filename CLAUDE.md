@@ -57,7 +57,7 @@ class HelloFreshData:
 
 ### Recipe cache
 
-After the deliveries, `_async_fetch_recipes()` fetches the recipe of every meal in the three boxes that isn't cached yet, one `get_recipe()` each (gathered with `return_exceptions`, so one broken recipe doesn't lose the others; the library caps concurrency at 4). Recipes no box contains any more are dropped. A failed recipe (`HelloFreshError`, `aiohttp.ClientError`) never fails the update: it is logged at WARNING the first time and DEBUG on later retries, and retried on every update until it succeeds.
+After the deliveries, `_async_fetch_recipes()` fetches the recipe of every meal in the three boxes that isn't cached yet, one `get_recipe()` each (gathered with `return_exceptions`, so one broken recipe doesn't lose the others; the library caps concurrency at 4). Recipes no box contains any more are dropped. A failed recipe (`HelloFreshError`, `aiohttp.ClientError`, or `TimeoutError`, which aiohttp raises for its total timeout and isn't a `ClientError`) never fails the update: it is logged at WARNING the first time and DEBUG on later retries, and retried on every update until it succeeds.
 
 ### Account IDs
 
@@ -86,7 +86,7 @@ Both are `SupportsResponse.ONLY`, registered in `async_setup` (with `CONFIG_SCHE
 
 `recipe_to_dict()` builds the response: `{id, name, headline, description, image_url, website_url, card_url, prep_time_minutes, total_time_minutes, difficulty, average_rating, ratings_count, available_servings, [servings], allergens, may_contain, ingredients, nutrition, steps, utensils, tags, cuisines}`. `description` and step `instructions` are the library's safe Markdown. Utensils, at recipe level and per step, are `{name, type}` (`type` is HelloFresh's stable slug, e.g. `large-frying-pan`). Each ingredient is `{id, name, shipped, allergens (names), image_url}` plus `amount`/`unit` for `servings` (both `None` if the recipe has no quantities for that count) or, without `servings`, `amounts: {"2": {amount, unit}, ...}`.
 
-Errors are translated (`exceptions` in `strings.json`): bad input, a missing/unloaded entry and the library's `ValueError`s (no plan ID for an upcoming week) are `ServiceValidationError`; `HelloFreshError`/`aiohttp.ClientError` are `HomeAssistantError` (`api_error`). The coordinator saves a rotated token after each action call.
+Errors are translated (`exceptions` in `strings.json`): bad input, a missing/unloaded entry and the library's `ValueError`s (no plan ID for an upcoming week) are `ServiceValidationError`; `HelloFreshError`/`aiohttp.ClientError`/`TimeoutError` are `HomeAssistantError` (`api_error`). The coordinator saves a rotated token after each action call.
 
 ## Config entry data keys
 

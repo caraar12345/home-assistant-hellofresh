@@ -181,7 +181,8 @@ class HelloFreshCoordinator(DataUpdateCoordinator[HelloFreshData]):
                 if isinstance(result, Recipe):
                     self._recipes[recipe_id] = result
                     self._recipe_failures.discard(recipe_id)
-                elif isinstance(result, (HelloFreshError, aiohttp.ClientError)):
+                # TimeoutError: aiohttp's total timeout isn't a ClientError.
+                elif isinstance(result, (HelloFreshError, aiohttp.ClientError, TimeoutError)):
                     # Warn once per recipe; an hourly repeat would only be noise.
                     log = _LOGGER.debug if recipe_id in self._recipe_failures else _LOGGER.warning
                     log(

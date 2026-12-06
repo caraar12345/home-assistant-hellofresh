@@ -73,7 +73,7 @@ async def _async_get_recipe(hass: HomeAssistant, call: ServiceCall) -> ServiceRe
     recipe_id: str = call.data[ATTR_RECIPE_ID]
     try:
         recipe = await coordinator.async_get_recipe(recipe_id)
-    except (HelloFreshError, aiohttp.ClientError) as err:
+    except (HelloFreshError, aiohttp.ClientError, TimeoutError) as err:
         raise HomeAssistantError(
             translation_domain=DOMAIN,
             translation_key="api_error",
@@ -96,7 +96,7 @@ async def _async_get_recipes_for_week(
             translation_key="week_unavailable",
             translation_placeholders={"error": str(err)},
         ) from err
-    except (HelloFreshError, aiohttp.ClientError) as err:
+    except (HelloFreshError, aiohttp.ClientError, TimeoutError) as err:
         raise HomeAssistantError(
             translation_domain=DOMAIN,
             translation_key="api_error",
